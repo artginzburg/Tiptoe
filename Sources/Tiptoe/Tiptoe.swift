@@ -50,6 +50,18 @@ public final class Tiptoe {
         didSet { pollWhilePending() }
     }
 
+    /// Something to put in front of the person rather than install: an update
+    /// only they can let in. See ``showAtQuietMoment(version:_:)``.
+    private struct Showing {
+        let version: String
+        let since: Date
+        let show: @MainActor () -> Void
+    }
+
+    private var showing: Showing? {
+        didSet { pollWhilePending() }
+    }
+
     /// Called just before the app is replaced. The process may not survive the
     /// next line, so a host that wants to record something records it here.
     public var onWillInstall: ((Pending) -> Void)?
@@ -161,7 +173,7 @@ public final class Tiptoe {
         stopped = false
         TiptoeRegistry.retain(self)
         observeQuietMoments()
-        if pending != nil {
+        if pending != nil || showing != nil {
             // Held while stopped: the evaluation `hold()` spawned found the
             // instance stopped and did nothing, so nobody has looked yet.
             Task { await evaluate() }
@@ -194,12 +206,12 @@ public final class Tiptoe {
     /// would hand the install a cancelled task — which any `Task.sleep` in
     /// it (mxcl/AppUpdater's relaunch has one) answers by throwing.
     private func pollWhilePending() {
-        guard isStarted, pollTask == nil, pending != nil else { return }
+        guard isStarted, pollTask == nil, pending != nil || showing != nil else { return }
         pollTask = Task { [weak self, interval = policy.pollInterval] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: nanoseconds(interval, fallback: 60))
                 guard let self, !Task.isCancelled else { return }
-                guard pending != nil else {
+                guard pending != nil || showing != nil else {
                     pollTask = nil
                     return
                 }
@@ -270,6 +282,50 @@ public final class Tiptoe {
         store.justUpdatedTo = nil
     }
 
+    // MARK: - Showing an update to the person
+
+    /// Calls `show` at the next quiet moment, judged by the same ladder an
+    /// install waits for, with the wait counted from the first call for this
+    /// version. For an update the app cannot install by itself (it needs an
+    /// administrator's password, say): putting its window up while the person
+    /// is away means it is there when they come back, instead of landing in
+    /// the middle of their work. Gates are not asked: they veto replacing the
+    /// app, and nothing is replaced here.
+    ///
+    /// One at a time; a newer version replaces a waiting one and keeps its
+    /// clock, the way ``hold(version:retryable:install:)`` does.
+    public func showAtQuietMoment(version: String, _ show: @escaping @MainActor () -> Void) {
+        let since = showing?.since ?? environment.now()
+        showing = Showing(version: version, since: since, show: show)
+        log.info("update \(version, privacy: .public) needs the person; showing it at a quiet moment")
+        Task { await evaluate() }
+    }
+
+    /// Drops a ``showAtQuietMoment(version:_:)`` that has not happened yet:
+    /// the person found the update some other way.
+    public func cancelShowing() {
+        showing = nil
+    }
+
+    /// The version waiting to be shown, for this package's own tests.
+    var showingVersion: String? { showing?.version }
+
+    private func evaluateShowing() {
+        guard let showing else { return }
+        let verdict = policy.verdict(
+            waitedFor: environment.now().timeIntervalSince(showing.since),
+            secondsSinceInput: environment.secondsSinceInput(),
+            windows: environment.windows()
+        )
+        if case .wait(let reason) = verdict {
+            log.debug("not showing \(showing.version, privacy: .public) yet: \(reason, privacy: .public)")
+            return
+        }
+        self.showing = nil
+        log.info("showing \(showing.version, privacy: .public) while nobody is looking")
+        showing.show()
+    }
+
     // MARK: - The tick
 
     func evaluate() async {
@@ -277,6 +333,7 @@ public final class Tiptoe {
             log.debug("not evaluating: the host has stopped this instance")
             return
         }
+        evaluateShowing()
         guard let pending else { return }
 
         let waited = environment.now().timeIntervalSince(pending.waitingSince)

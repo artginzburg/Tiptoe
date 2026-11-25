@@ -31,6 +31,13 @@ public final class TiptoeSparkle: NSObject {
     /// than the timer, the observer and the schedule separately, so this file
     /// stays about starting an updater and handing installs to Tiptoe.
     var alignedChecks: AlignedChecks?
+    /// Set by ``onUpdateWaiting(_:)``; see QuietUpdateAlerts.swift.
+    var onUpdateWaiting: (@MainActor (String?) -> Void)?
+    /// Set by ``onUpdateShown(_:)``.
+    var onUpdateShownUnasked: (@MainActor (String) -> Void)?
+    /// The version Sparkle wanted to show and was not allowed to, while it
+    /// waits for the person; see ``waitingForPerson``.
+    var updateWaitingForPerson: String?
 
     /// For AlignedChecks, which needs to read `lastUpdateCheckDate` and
     /// `updateCheckInterval` and to ask for a background check. Deliberately
@@ -161,11 +168,81 @@ extension TiptoeSparkle: SPUUpdaterDelegate {
 }
 
 extension TiptoeSparkle: SPUStandardUserDriverDelegate {
-    /// Declares this app as one that should never have an update alert steal
-    /// focus. It rarely comes up — holding the install stalls Sparkle's own
-    /// scheduling too, so there is nothing left for it to nag about — but a
-    /// critical update can still be pushed through, and when it is, it should
-    /// arrive behind whatever the person is doing.
+    /// The build last put in front of the person at a quiet moment, so a
+    /// version that needs them is shown once, not at every check.
+    @MainActor static var shownBuild: String? {
+        get { UserDefaults.standard.string(forKey: "TiptoeSparkleShownBuild") }
+        set { UserDefaults.standard.set(newValue, forKey: "TiptoeSparkleShownBuild") }
+    }
+
+    /// What lets the adapter take scheduled alerts over at all. They come up
+    /// more than "rarely": Sparkle shows a scheduled update instead of
+    /// downloading it when installing needs an administrator's password, when
+    /// the update is critical, informational or a major upgrade, and when the
+    /// app has not quit for a week. See QuietUpdateAlerts.swift.
     nonisolated public var supportsGentleScheduledUpdateReminders: Bool { true }
+
+    /// See ``AlertPolicy``: Sparkle shows only a critical update itself.
+    nonisolated public func standardUserDriverShouldHandleShowingScheduledUpdate(
+        _ update: SUAppcastItem, andInImmediateFocus immediateFocus: Bool
+    ) -> Bool {
+        let facts = Self.facts(of: update)
+        return MainActor.assumeIsolated { policy(for: facts) == .sparkleShows }
+    }
+
+    /// Everything else waits for the host's indicator, and one that needs the
+    /// person is put in front of them once, when the Mac is quiet.
+    nonisolated public func standardUserDriverWillHandleShowingUpdate(
+        _ handleShowingUpdate: Bool, forUpdate update: SUAppcastItem, state: SPUUserUpdateState
+    ) {
+        let facts = Self.facts(of: update)
+        let unasked = !state.userInitiated
+        MainActor.assumeIsolated {
+            guard !handleShowingUpdate else {
+                // Sparkle's own, on a check nobody asked for: a critical one.
+                if unasked { onUpdateShownUnasked?(facts.version) }
+                return
+            }
+            updateWaits(facts.version)
+            guard policy(for: facts) == .atQuietMoment else { return }
+            tiptoe.showAtQuietMoment(version: facts.version) { [weak self] in
+                Self.shownBuild = facts.build
+                self?.onUpdateShownUnasked?(facts.version)
+                self?.showWaitingUpdate()
+            }
+        }
+    }
+
+    private struct Facts: Sendable {
+        let version: String
+        let build: String
+        let critical: Bool
+    }
+
+    nonisolated private static func facts(of update: SUAppcastItem) -> Facts {
+        Facts(version: update.displayVersionString, build: update.versionString, critical: update.isCriticalUpdate)
+    }
+
+    private func policy(for facts: Facts) -> AlertPolicy {
+        AlertPolicy.decide(
+            heldByTiptoe: tiptoe.pending?.version == facts.version,
+            critical: facts.critical,
+            alreadyShown: Self.shownBuild == facts.build
+        )
+    }
+
+    nonisolated public func standardUserDriverDidReceiveUserAttention(forUpdate update: SUAppcastItem) {
+        MainActor.assumeIsolated {
+            tiptoe.cancelShowing()
+            updateWaits(nil)
+        }
+    }
+
+    nonisolated public func standardUserDriverWillFinishUpdateSession() {
+        MainActor.assumeIsolated {
+            tiptoe.cancelShowing()
+            updateWaits(nil)
+        }
+    }
 }
 #endif

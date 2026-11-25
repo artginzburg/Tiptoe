@@ -488,3 +488,52 @@ private func eventually(_ condition: () -> Bool) async -> Bool {
     }
     return condition()
 }
+
+@MainActor
+@Test func showsAnUpdateOnlyWhileTheMacIsQuiet() async {
+    let harness = Harness()
+    var shown: [String] = []
+    harness.box.secondsSinceInput = 3
+    harness.tiptoe.showAtQuietMoment(version: "1.4.0") { shown.append("1.4.0") }
+
+    await harness.tiptoe.evaluate()
+    #expect(shown.isEmpty)
+    #expect(harness.tiptoe.showingVersion == "1.4.0")
+
+    harness.box.secondsSinceInput = 9999
+    await harness.tiptoe.evaluate()
+    #expect(shown == ["1.4.0"])
+    #expect(harness.tiptoe.showingVersion == nil)
+    // Showing is not installing: no "Updated to" notice, nothing pending.
+    #expect(harness.tiptoe.justUpdatedTo == nil)
+    #expect(harness.tiptoe.pending == nil)
+}
+
+@MainActor
+@Test func showingIsNotVetoedByGatesButWaitsForAnOpenWindow() async {
+    let harness = Harness()
+    var shown = 0
+    harness.tiptoe.gate("never") { false }
+    harness.box.windows = WindowSnapshot(hasVisibleMainCapableWindow: true, hasUnsavedWork: false)
+    harness.tiptoe.showAtQuietMoment(version: "1.4.0") { shown += 1 }
+
+    await harness.tiptoe.evaluate()
+    #expect(shown == 0)
+
+    harness.box.windows = WindowSnapshot(hasVisibleMainCapableWindow: false, hasUnsavedWork: false)
+    await harness.tiptoe.evaluate()
+    #expect(shown == 1)
+}
+
+@MainActor
+@Test func aCancelledShowingNeverHappens() async {
+    let harness = Harness()
+    var shown = 0
+    harness.box.secondsSinceInput = 3
+    harness.tiptoe.showAtQuietMoment(version: "1.4.0") { shown += 1 }
+    harness.tiptoe.cancelShowing()
+    harness.box.secondsSinceInput = 9999
+
+    await harness.tiptoe.evaluate()
+    #expect(shown == 0)
+}

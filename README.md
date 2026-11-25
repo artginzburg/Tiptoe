@@ -194,6 +194,24 @@ Where they live: `justUpdatedTo`, `acknowledge()`, `pending`, `onWillInstall`, `
 | `checkNow()` | GitHub path only. Looks for an update right now, out of band with the check loop; anything found is still held for a quiet moment. |
 | `stop()` | Stops both the polling and, on the GitHub path, the checking. Nothing already queued can land an install afterward. |
 
+### Sparkle's own alerts
+
+Automatic downloads do not make Sparkle silent. On a background check it shows its "update available" alert instead of downloading when installing needs an administrator's password (the app is not writable by this account), when the update is critical or informational, when the running version is below the item's `minimumAutoupdateVersion`, and when the app has not quit for `SUScheduledImpatientCheckInterval` (a week by default; a menu-bar app rarely quits).
+
+The adapter decides instead (`AlertPolicy`, tested):
+
+- an update Tiptoe is already holding for a quiet moment installs by itself and is never shown, which covers the week-long impatience;
+- a critical one is Sparkle's to show, as its publisher asked;
+- one that needs the person (a password, an informational or a major update) is put in front of them once per version, at a quiet moment by the same ladder a silent install waits for (`Tiptoe.showAtQuietMoment`): its window is there when they come back, not in the middle of their work. Never shown at all, it would never install on exactly the Macs whose setup already makes updating hard.
+
+Whatever is held back waits for the host: `waitingForPerson` is its version, and `onUpdateWaiting(_:)` is called with it, and with `nil` once the person has looked at it or Sparkle's session ended. The host shows it however it likes, and its indicator calls `showWaitingUpdate()`, a check somebody asked for, so Sparkle's window appears then. Checks a person starts are never held. `onUpdateShown(_:)` reports each time Sparkle's window does come up unasked, for a host that counts what interrupts people.
+
+```swift
+updates.onUpdateWaiting { version in
+    menu.updateRow.title = version.map { "Update to \($0)…" } ?? "Check for Updates…"
+}
+```
+
 The Sparkle adapter adds the two things a "Check for Updates…" menu item needs: `checkForUpdates()`, deliberately routed through Sparkle's own windows — a check somebody asked for is the one moment where a progress bar and the release notes are the point rather than an interruption — and `canCheckForUpdates`, which is what such a menu row disables itself on.
 
 ## What it does not do
