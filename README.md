@@ -235,6 +235,7 @@ The bundle swap itself is not tested here. A real end-to-end test needs a signed
 - [WheelClick](https://wheelclick.app): middle click and more gestures for the trackpad. Sparkle adapter, compiled into the target.
 - [Adrafinil](https://github.com/kageroumado/adrafinil): keeps the Mac awake only while AI coding agents are working. GitHub adapter.
 - [Phosphene](https://github.com/kageroumado/phosphene): video wallpapers, picked from System Settings' Wallpaper pane. GitHub adapter.
+- [Sevoflurane](https://github.com/kageroumado/sevoflurane): Steam for macOS as a native Mac app. GitHub adapter, alongside AppUpdater.
 
 GitHub's dependents page stays empty for Swift packages, so this list is kept by hand; `scripts/dependents.sh` finds public repositories it does not name yet. Shipping Tiptoe in an app? A pull request adding a line here is welcome.
 
